@@ -38,14 +38,49 @@ locals {
   } : {}
 }
 
-module "region_metadata" {
-  source    = "../common-region-metadata"
-  location  = var.location
-  overrides = var.region_metadata_overrides
+locals {
+  # Region metadata (inlined from common-region-metadata)
+  _region_key = lower(replace(var.location, " ", ""))
+
+  _base_metadata = {
+    name            = lower(var.location)
+    display_name    = var.location
+    short_name      = local._region_key
+    paired_region   = null
+    geography       = null
+    geography_group = null
+    zones           = []
+  }
+
+  _static_metadata = {
+    uksouth = {
+      display_name    = "UK South"
+      short_name      = "uks"
+      paired_region   = "ukwest"
+      geography       = "United Kingdom"
+      geography_group = "EMEA"
+      zones           = ["1", "2", "3"]
+    }
+    ukwest = {
+      display_name    = "UK West"
+      short_name      = "ukw"
+      paired_region   = "uksouth"
+      geography       = "United Kingdom"
+      geography_group = "EMEA"
+      zones           = []
+    }
+  }
+
+  _override_metadata = try(var.region_metadata_overrides[local._region_key], {})
+
+  region_meta = merge(
+    local._base_metadata,
+    try(local._static_metadata[local._region_key], {}),
+    local._override_metadata,
+  )
 }
 
 locals {
-  region_meta         = module.region_metadata.metadata
   tag_filter_enabled  = length(var.tag_keys_to_include) > 0
   normalized_tag_keys = [for k in var.tag_keys_to_include : lower(k)]
   filtered_input_tags = local.tag_filter_enabled ? {
