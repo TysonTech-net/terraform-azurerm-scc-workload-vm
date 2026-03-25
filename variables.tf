@@ -118,9 +118,62 @@ DESC
 # Optional: Azure Site Recovery (ASR) replication
 ###############################################
 
+variable "asr_config" {
+  description = <<DESC
+Region-level ASR configuration for VM replication using Azure Site Recovery.
+When provided and at least one VM has asr.enabled = true, the BCDR replication
+module is instantiated to replicate VMs to the target region.
 
+Required fields:
+  - target_location: Target Azure region for replication (e.g., "ukwest")
 
-# Native ASR replication wiring coming from the management ASR module
+Infrastructure toggle:
+  - infrastructure_enabled: Master toggle for ASR infrastructure (fabrics, containers,
+    storage account, replication policy). Set to false to disable all ASR resources
+    without removing the asr_config block. Defaults to true.
+
+Vault configuration (one of):
+  - use_existing_vault = true with vault_name and vault_resource_group_name
+  - use_existing_vault = false to create a new vault
+
+Target defaults (can be overridden per-VM via asr block):
+  - target_network_id, target_subnet_name: Default network for failover
+  - target_resource_group_id/key: Default RG for replicated disks
+DESC
+
+  type = object({
+    target_location = string
+
+    # Master toggle for ASR infrastructure (fabrics, containers, etc.)
+    infrastructure_enabled = optional(bool, true)
+
+    # Recovery Services Vault
+    use_existing_vault        = optional(bool, false)
+    vault_name                = optional(string)
+    vault_resource_group_name = optional(string)
+    vault_resource_group_key  = optional(string)
+
+    # Replication Policy
+    recovery_point_retention_in_minutes          = optional(number, 1440) # 24 hours
+    app_consistent_snapshot_frequency_in_minutes = optional(number, 240)  # 4 hours
+
+    # Target Network (defaults for all VMs)
+    target_network_id             = optional(string)
+    target_network_name           = optional(string)
+    target_network_resource_group = optional(string)
+    target_subnet_name            = optional(string)
+
+    # Target Resource Group (defaults for all VMs)
+    target_resource_group_id   = optional(string)
+    target_resource_group_name = optional(string)
+    target_resource_group_key  = optional(string)
+
+    # Capacity Reservation (optional)
+    enable_capacity_reservation = optional(bool, false)
+    capacity_reservation_sku    = optional(string)
+  })
+  default = null
+}
 
 
 # Default backup configuration to apply to all VMs (primary region only).

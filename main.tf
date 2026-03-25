@@ -1,4 +1,25 @@
 ###############################################
+# Resource Provider Feature Registration
+###############################################
+
+# Get current subscription for feature registration
+data "azurerm_subscription" "current" {}
+
+# Auto-register the EncryptionAtHost preview feature for Microsoft.Compute
+# This is required before VMs can use encryption_at_host_enabled = true
+# Uses azapi since azurerm auto-registers Microsoft.Compute provider
+resource "azapi_resource_action" "encryption_at_host_feature" {
+  type        = "Microsoft.Features/featureProviders/subscriptionFeatureRegistrations@2021-07-01"
+  resource_id = "${data.azurerm_subscription.current.id}/providers/Microsoft.Features/featureProviders/Microsoft.Compute/subscriptionFeatureRegistrations/EncryptionAtHost"
+  method      = "PUT"
+  body        = {}
+
+  lifecycle {
+    ignore_changes = [body, resource_id]
+  }
+}
+
+###############################################
 # Virtual Machines (AVM)
 ###############################################
 
@@ -31,8 +52,9 @@ locals {
     for k, v in var.tags : k => v if contains(local.normalized_tag_keys, lower(k))
   } : var.tags
 
+  # Baseline tags for additional metadata (not for mandatory policy tags)
+  # Note: Environment, Owner, CostCenter, deployed_by, source come from input tags
   baseline_tags = {
-    environment         = lower(var.environment)
     workload            = lower(var.workload)
     region              = lower(var.location)
     region_display_name = try(local.region_meta.display_name, var.location)
@@ -48,7 +70,8 @@ locals {
     if v != null && (!can(trimspace(v)) || trimspace(v) != "")
   }
 
-  module_tags = merge(local.filtered_input_tags, local.sanitized_baseline_tags)
+  # Merge baseline tags first, then input tags so user-provided tags take precedence
+  module_tags = merge(local.sanitized_baseline_tags, local.filtered_input_tags)
 }
 
 locals {
@@ -120,12 +143,15 @@ locals {
 # Optional DR resource groups for ASR targets
 module "avm_res_compute_virtualmachine" {
   source  = "Azure/avm-res-compute-virtualmachine/azurerm"
-  version = "0.19.3"
+  version = "0.20.0"
 
   for_each = var.vms
 
-  # Ensure any requested per-VM resource groups are created first
-  depends_on = [module.vm_resource_groups]
+  # Ensure resource provider feature and resource groups are created first
+  depends_on = [
+    azapi_resource_action.encryption_at_host_feature,
+    module.vm_resource_groups
+  ]
 
   # Required
   name     = each.value.name
@@ -134,8 +160,11 @@ module "avm_res_compute_virtualmachine" {
     try(local.rg_name_by_key[try(each.value.resource_group_key, "__none__")], null),
     try(each.value.resource_group_name, null)
   )
+  # zone is now required - set to null for no zone preference
   zone = try(each.value.zone, null)
+
   # Auto-inject NIC diagnostics when LAW is provided and NIC has none defined
+  # Updated for v0.20.0: subnet_id -> private_ip_subnet_resource_id
   network_interfaces = {
     for nic_key, nic in each.value.network_interfaces :
     nic_key => merge(
@@ -153,6 +182,11 @@ module "avm_res_compute_virtualmachine" {
               name = coalesce(
                 try(cfg.name, null),
                 format("ipconfig-%s-%s-%s", lower(each.value.name), nic_key, cfg_key)
+              )
+              # v0.20.0 uses private_ip_subnet_resource_id instead of subnet_id
+              private_ip_subnet_resource_id = coalesce(
+                try(cfg.private_ip_subnet_resource_id, null),
+                try(cfg.subnet_id, null)
               )
             }
           )
@@ -184,9 +218,23 @@ module "avm_res_compute_virtualmachine" {
   os_disk                  = try(each.value.os_disk, null)
 
   # Verbose optional pass-throughs aligned with AVM module interface
-  account_credentials          = try(each.value.account_credentials, null)
+  # v0.20.0: Use account_credentials as the primary auth config
+  # Build account_credentials from individual fields if not provided
+  account_credentials = try(each.value.account_credentials, null) != null ? each.value.account_credentials : {
+    admin_credentials = {
+      username                           = coalesce(try(each.value.admin_username, null), "azureadmin")
+      password                           = try(each.value.admin_password, null)
+      ssh_keys                           = try(each.value.admin_ssh_keys, [])
+      generate_admin_password_or_ssh_key = coalesce(try(each.value.generate_admin_password_or_ssh_key, null), false)
+    }
+    # Windows: must be true. Linux: set false when password is provided, true otherwise.
+    password_authentication_disabled = lower(try(each.value.os_type, "Windows")) == "linux" && try(each.value.admin_password, null) != null ? false : true
+  }
+
   additional_unattend_contents = try(each.value.additional_unattend_contents, null)
-  admin_password               = try(each.value.admin_password, null)
+
+  # Deprecated in v0.20.0 - kept for backwards compatibility
+  admin_password = try(each.value.admin_password, null)
   admin_ssh_keys = coalesce(
     try(each.value.account_credentials.admin_credentials.ssh_keys, null),
     try(each.value.admin_ssh_keys, []),
@@ -196,7 +244,11 @@ module "avm_res_compute_virtualmachine" {
     try(each.value.account_credentials.admin_credentials.username, null),
     try(each.value.admin_username, null)
   )
-  generate_admin_password_or_ssh_key = try(each.value.account_credentials.admin_credentials.generate_admin_password_or_ssh_key, null)
+  generate_admin_password_or_ssh_key = try(
+    each.value.account_credentials.admin_credentials.generate_admin_password_or_ssh_key,
+    each.value.generate_admin_password_or_ssh_key,
+    null
+  )
   allow_extension_operations         = try(each.value.allow_extension_operations, null)
   availability_set_resource_id       = try(each.value.availability_set_resource_id, null)
   azure_backup_configurations = (var.manage_backup_protected_items ? {} : coalesce(
@@ -222,7 +274,7 @@ module "avm_res_compute_virtualmachine" {
   disk_controller_type                                   = try(each.value.disk_controller_type, null)
   edge_zone                                              = try(each.value.edge_zone, null)
   enable_automatic_updates                               = try(each.value.enable_automatic_updates, var.enable_automatic_updates_default)
-  enable_telemetry                                       = try(each.value.enable_telemetry, null)
+  enable_telemetry                                       = coalesce(try(each.value.enable_telemetry, null), true)
   encryption_at_host_enabled                             = coalesce(try(each.value.encryption_at_host_enabled, null), true)
   eviction_policy                                        = try(each.value.eviction_policy, null)
   extensions                                             = try(each.value.extensions, null)
@@ -349,4 +401,153 @@ locals {
     }
     if try(vm.asr_enabled, false) || try(vm.asr.enabled, false) || try(vm.asr, null) != null
   }
+}
+
+###############################################
+# Azure Site Recovery BCDR Replication
+###############################################
+
+locals {
+  # Filter VMs that have ASR enabled
+  asr_enabled_vms = {
+    for vm_key, vm in var.vms :
+    vm_key => vm
+    if try(vm.asr_enabled, false) || try(vm.asr.enabled, false)
+  }
+
+  # Master toggle for ASR infrastructure (defaults to true if asr_config exists)
+  asr_infrastructure_enabled = try(var.asr_config.infrastructure_enabled, true)
+
+  # Only enable BCDR module if:
+  # 1. asr_config is provided
+  # 2. infrastructure_enabled is true (master toggle)
+  # 3. There are VMs to replicate
+  enable_bcdr = var.asr_config != null && local.asr_infrastructure_enabled && length(local.asr_enabled_vms) > 0
+
+  # Build replicated_vms map for BCDR module
+  # Conditional on the collection (not wrapping the expression) so Terraform
+  # can infer a consistent map type even when the result is empty.
+  bcdr_replicated_vms = {
+    for vm_key, vm in (local.enable_bcdr ? local.asr_enabled_vms : {}) :
+    vm_key => {
+      vm_id = module.avm_res_compute_virtualmachine[vm_key].resource_id
+
+      # Target resource group (VM-level override or region default)
+      # Construct ID from name if name is provided: /subscriptions/{sub}/resourceGroups/{name}
+      target_resource_group_id = coalesce(
+        try(vm.asr.target_resource_group_id, null),
+        try(local.rg_name_by_key[vm.asr.target_resource_group_key], null) != null ? module.vm_resource_groups[vm.asr.target_resource_group_key].resource.id : null,
+        try(var.asr_config.target_resource_group_id, null),
+        try(var.asr_config.target_resource_group_name, null) != null ? "${data.azurerm_subscription.current.id}/resourceGroups/${var.asr_config.target_resource_group_name}" : null,
+        try(var.asr_config.target_resource_group_key, null) != null ? module.vm_resource_groups[var.asr_config.target_resource_group_key].resource.id : null
+      )
+
+      # Network configuration - extract VNet ID from first NIC's subnet
+      # Subnet ID format: /subscriptions/.../virtualNetworks/{vnet}/subnets/{subnet}
+      # We need VNet ID: /subscriptions/.../virtualNetworks/{vnet}
+      source_network_id = try(
+        regex("(.*/virtualNetworks/[^/]+)", [
+          for nic_key, nic in module.avm_res_compute_virtualmachine[vm_key].network_interfaces :
+          try(nic.ip_configuration[0].subnet_id, "")
+        ][0])[0],
+        null
+      )
+      target_network_id = coalesce(
+        try(vm.asr.target_network_id, null),
+        try(var.asr_config.target_network_id, null),
+        try(var.asr_config.target_network_name, null) != null && try(var.asr_config.target_network_resource_group, null) != null ? "${data.azurerm_subscription.current.id}/resourceGroups/${var.asr_config.target_network_resource_group}/providers/Microsoft.Network/virtualNetworks/${var.asr_config.target_network_name}" : null
+      )
+
+      # Target zone/availability
+      target_zone                             = try(vm.asr.target_zone, null)
+      target_availability_set_id              = try(vm.asr.target_availability_set_id, null)
+      target_proximity_placement_group_id     = try(vm.asr.target_proximity_placement_group_id, null)
+
+      # Disk configuration - OS Disk and Data Disks
+      managed_disks = concat(
+        # OS Disk
+        local.vm_primary_disk[vm_key].managed_disk_id != null ? [{
+          disk_id                       = local.vm_primary_disk[vm_key].managed_disk_id
+          disk_type                     = coalesce(
+            try(vm.asr.target_disk_type, null),
+            local.vm_primary_disk[vm_key].storage_account_type
+          )
+          replica_disk_type             = coalesce(
+            try(vm.asr.target_disk_type, null),
+            local.vm_primary_disk[vm_key].storage_account_type
+          )
+          target_disk_encryption_set_id = try(vm.asr.target_disk_encryption_set_id, null)
+        }] : [],
+        # Data Disks
+        [for disk_key, disk in local.vm_data_disks[vm_key] : {
+          disk_id                       = disk.disk_id
+          disk_type                     = coalesce(
+            try(vm.asr.target_disk_type, null),
+            disk.storage_account_type
+          )
+          replica_disk_type             = coalesce(
+            try(vm.asr.target_disk_type, null),
+            disk.storage_account_type
+          )
+          target_disk_encryption_set_id = try(vm.asr.target_disk_encryption_set_id, null)
+        } if disk.disk_id != null]
+      )
+
+      # Network interfaces for failover
+      network_interfaces = [for nic_key, nic in module.avm_res_compute_virtualmachine[vm_key].network_interfaces : {
+        network_interface_id = nic.id
+        target_static_ip     = try(vm.asr.target_static_ip, null)
+        target_subnet_name   = coalesce(
+          try(vm.asr.target_subnet_name, null),
+          try(var.asr_config.target_subnet_name, null)
+        )
+      }]
+
+      # Multi-VM group for consistent recovery
+      multi_vm_group_name = try(vm.asr.multi_vm_group_name, null)
+    }
+  }
+}
+
+module "bcdr_replication" {
+  count  = local.enable_bcdr ? 1 : 0
+  source = "../scc-azure-bcdr-vm-replication"
+
+  depends_on = [module.avm_res_compute_virtualmachine]
+
+  # Source and Target Locations
+  source_location = var.location
+  target_location = var.asr_config.target_location
+
+  # Recovery Services Vault
+  use_existing_vault        = var.asr_config.use_existing_vault
+  vault_name                = var.asr_config.vault_name
+  vault_resource_group_name = coalesce(
+    var.asr_config.vault_resource_group_name,
+    try(local.rg_name_by_key[var.asr_config.vault_resource_group_key], null)
+  )
+
+  # Target Resource Group for ASR infrastructure (staging storage, fabrics, etc.)
+  target_resource_group_name = coalesce(
+    var.asr_config.target_resource_group_name,
+    try(local.rg_name_by_key[var.asr_config.target_resource_group_key], null),
+    var.asr_config.vault_resource_group_name
+  )
+
+  # Replication Policy
+  recovery_point_retention_in_minutes                   = var.asr_config.recovery_point_retention_in_minutes
+  application_consistent_snapshot_frequency_in_minutes = var.asr_config.app_consistent_snapshot_frequency_in_minutes
+
+  # Replicated VMs
+  replicated_vms = local.bcdr_replicated_vms
+
+  # Capacity Reservation (optional)
+  enable_capacity_reservation     = try(var.asr_config.enable_capacity_reservation, false)
+  capacity_reservation_target_sku = try(var.asr_config.capacity_reservation_sku, "")
+
+  # Telemetry
+  enable_telemetry = true
+
+  # Tags
+  tags = local.module_tags
 }

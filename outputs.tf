@@ -19,3 +19,32 @@ output "asr_replication_candidates" {
   value       = local.asr_replication_candidates
   sensitive   = true
 }
+
+###############################################
+# BCDR Replication Outputs
+###############################################
+
+output "bcdr_enabled" {
+  description = "Whether BCDR replication is enabled for this region"
+  value       = local.enable_bcdr
+}
+
+output "bcdr_vault_name" {
+  description = "Name of the Recovery Services Vault used for BCDR"
+  value       = try(module.bcdr_replication[0].vault_name, null)
+}
+
+output "bcdr_replicated_vm_ids" {
+  description = "Map of replicated VM resource IDs"
+  value       = try({ for k, v in module.bcdr_replication[0].replicated_vms : k => v.id }, {})
+}
+
+output "bcdr_site_recovery_fabric_source" {
+  description = "Source site recovery fabric name"
+  value       = try(module.bcdr_replication[0].site_recovery_fabric_name_source, null)
+}
+
+output "bcdr_site_recovery_fabric_target" {
+  description = "Target site recovery fabric name"
+  value       = try(module.bcdr_replication[0].site_recovery_fabric_name_target, null)
+}
