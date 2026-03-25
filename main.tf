@@ -546,7 +546,7 @@ locals {
 
 module "bcdr_replication" {
   count  = local.enable_bcdr ? 1 : 0
-  source = "../scc-azure-bcdr-vm-replication"
+  source = "git::https://github.com/TysonTech-net/terraform-azurerm-scc-bcdr-vm-replication.git?ref=v1.0.0"
 
   depends_on = [module.avm_res_compute_virtualmachine]
 
