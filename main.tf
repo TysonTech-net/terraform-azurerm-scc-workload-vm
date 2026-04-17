@@ -662,6 +662,9 @@ module "bcdr_replication" {
   enable_capacity_reservation     = try(var.asr_config.enable_capacity_reservation, false)
   capacity_reservation_target_sku = try(var.asr_config.capacity_reservation_sku, "")
 
+  # Automation Account for agent auto-update (optional, can be cross-subscription)
+  automation_account_id = try(var.asr_config.automation_account_id, null)
+
   # Telemetry
   enable_telemetry = true
 

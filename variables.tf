@@ -187,6 +187,13 @@ DESC
     # Subnet prefix length for auto-divided test subnets. Default /28 (16 IPs)
     # is sufficient for DR drill VMs. Increase if more IPs needed per subnet.
     test_network_subnet_newbits = optional(number, 4)
+
+    # Automation Account for ASR agent auto-update (optional)
+    # Resource ID of an Automation Account whose managed identity will run
+    # runbooks to update the Mobility Service agent on replicated VMs.
+    # Can be cross-subscription (e.g. central management subscription).
+    # When null, auto-update is disabled and agents stay on installed version.
+    automation_account_id = optional(string)
   })
   default = null
 }
