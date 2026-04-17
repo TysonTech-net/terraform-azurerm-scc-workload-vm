@@ -284,8 +284,8 @@ module "avm_res_compute_virtualmachine" {
     each.value.generate_admin_password_or_ssh_key,
     null
   )
-  allow_extension_operations         = try(each.value.allow_extension_operations, null)
-  availability_set_resource_id       = try(each.value.availability_set_resource_id, null)
+  allow_extension_operations   = try(each.value.allow_extension_operations, null)
+  availability_set_resource_id = try(each.value.availability_set_resource_id, null)
   azure_backup_configurations = (var.manage_backup_protected_items ? {} : coalesce(
     try(each.value.azure_backup_configurations, null),
     (var.backup_defaults != null ? {
@@ -463,7 +463,7 @@ locals {
   # Conditional on the collection (not wrapping the expression) so Terraform
   # can infer a consistent map type even when the result is empty.
   bcdr_replicated_vms = {
-    for vm_key, vm in (local.enable_bcdr ? local.asr_enabled_vms : {}) :
+    for vm_key, vm in(local.enable_bcdr ? local.asr_enabled_vms : {}) :
     vm_key => {
       vm_id = module.avm_res_compute_virtualmachine[vm_key].resource_id
 
@@ -473,7 +473,7 @@ locals {
         try(vm.asr.target_resource_group_id, null),
         try(local.rg_name_by_key[vm.asr.target_resource_group_key], null) != null ? module.vm_resource_groups[vm.asr.target_resource_group_key].resource.id : null,
         try(var.asr_config.target_resource_group_id, null),
-        try(var.asr_config.target_resource_group_name, null) != null ? "${data.azurerm_subscription.current.id}/resourceGroups/${var.asr_config.target_resource_group_name}" : null,
+        try(var.asr_config.target_resource_group_name, null) != null ? "/subscriptions/${var.subscription_id}/resourceGroups/${var.asr_config.target_resource_group_name}" : null,
         try(var.asr_config.target_resource_group_key, null) != null ? module.vm_resource_groups[var.asr_config.target_resource_group_key].resource.id : null
       )
 
@@ -490,24 +490,24 @@ locals {
       target_network_id = coalesce(
         try(vm.asr.target_network_id, null),
         try(var.asr_config.target_network_id, null),
-        try(var.asr_config.target_network_name, null) != null && try(var.asr_config.target_network_resource_group, null) != null ? "${data.azurerm_subscription.current.id}/resourceGroups/${var.asr_config.target_network_resource_group}/providers/Microsoft.Network/virtualNetworks/${var.asr_config.target_network_name}" : null
+        try(var.asr_config.target_network_name, null) != null && try(var.asr_config.target_network_resource_group, null) != null ? "/subscriptions/${var.subscription_id}/resourceGroups/${var.asr_config.target_network_resource_group}/providers/Microsoft.Network/virtualNetworks/${var.asr_config.target_network_name}" : null
       )
 
       # Target zone/availability
-      target_zone                             = try(vm.asr.target_zone, null)
-      target_availability_set_id              = try(vm.asr.target_availability_set_id, null)
-      target_proximity_placement_group_id     = try(vm.asr.target_proximity_placement_group_id, null)
+      target_zone                         = try(vm.asr.target_zone, null)
+      target_availability_set_id          = try(vm.asr.target_availability_set_id, null)
+      target_proximity_placement_group_id = try(vm.asr.target_proximity_placement_group_id, null)
 
       # Disk configuration - OS Disk and Data Disks
       managed_disks = concat(
         # OS Disk
         local.vm_primary_disk[vm_key].managed_disk_id != null ? [{
-          disk_id                       = local.vm_primary_disk[vm_key].managed_disk_id
-          disk_type                     = coalesce(
+          disk_id = local.vm_primary_disk[vm_key].managed_disk_id
+          disk_type = coalesce(
             try(vm.asr.target_disk_type, null),
             local.vm_primary_disk[vm_key].storage_account_type
           )
-          replica_disk_type             = coalesce(
+          replica_disk_type = coalesce(
             try(vm.asr.target_disk_type, null),
             local.vm_primary_disk[vm_key].storage_account_type
           )
@@ -515,12 +515,12 @@ locals {
         }] : [],
         # Data Disks
         [for disk_key, disk in local.vm_data_disks[vm_key] : {
-          disk_id                       = disk.disk_id
-          disk_type                     = coalesce(
+          disk_id = disk.disk_id
+          disk_type = coalesce(
             try(vm.asr.target_disk_type, null),
             disk.storage_account_type
           )
-          replica_disk_type             = coalesce(
+          replica_disk_type = coalesce(
             try(vm.asr.target_disk_type, null),
             disk.storage_account_type
           )
@@ -532,7 +532,7 @@ locals {
       network_interfaces = [for nic_key, nic in module.avm_res_compute_virtualmachine[vm_key].network_interfaces : {
         network_interface_id = nic.id
         target_static_ip     = try(vm.asr.target_static_ip, null)
-        target_subnet_name   = coalesce(
+        target_subnet_name = coalesce(
           try(vm.asr.target_subnet_name, null),
           try(var.asr_config.target_subnet_name, null)
         )
@@ -555,8 +555,8 @@ module "bcdr_replication" {
   target_location = var.asr_config.target_location
 
   # Recovery Services Vault
-  use_existing_vault        = var.asr_config.use_existing_vault
-  vault_name                = var.asr_config.vault_name
+  use_existing_vault = var.asr_config.use_existing_vault
+  vault_name         = var.asr_config.vault_name
   vault_resource_group_name = coalesce(
     var.asr_config.vault_resource_group_name,
     try(local.rg_name_by_key[var.asr_config.vault_resource_group_key], null)
@@ -570,7 +570,7 @@ module "bcdr_replication" {
   )
 
   # Replication Policy
-  recovery_point_retention_in_minutes                   = var.asr_config.recovery_point_retention_in_minutes
+  recovery_point_retention_in_minutes                  = var.asr_config.recovery_point_retention_in_minutes
   application_consistent_snapshot_frequency_in_minutes = var.asr_config.app_consistent_snapshot_frequency_in_minutes
 
   # Replicated VMs
