@@ -171,6 +171,17 @@ DESC
     # Capacity Reservation (optional)
     enable_capacity_reservation = optional(bool, false)
     capacity_reservation_sku    = optional(string)
+
+    # Test Failover Network (optional)
+    # When enabled, creates an isolated VNet in the target region that mirrors
+    # the target VNet's subnet structure. Used for DR drills without impacting
+    # production. The test VNet address space is derived from the target VNet
+    # by offsetting the second octet (e.g. 10.1.x.x → 10.101.x.x).
+    create_test_network = optional(bool, false)
+    # Offset added to the second octet of each target VNet/subnet CIDR to
+    # produce the test network address space. Must keep the result ≤ 255.
+    # Default 100: production 10.1.x.x → test 10.101.x.x
+    test_network_second_octet_offset = optional(number, 100)
   })
   default = null
 }
