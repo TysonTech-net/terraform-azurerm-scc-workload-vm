@@ -173,15 +173,20 @@ DESC
     capacity_reservation_sku    = optional(string)
 
     # Test Failover Network (optional)
-    # When enabled, creates an isolated VNet in the target region that mirrors
-    # the target VNet's subnet structure. Used for DR drills without impacting
-    # production. The test VNet address space is derived from the target VNet
-    # by offsetting the second octet (e.g. 10.1.x.x → 10.101.x.x).
+    # When enabled, creates an isolated VNet in the target region with subnets
+    # matching the target subnet names. Used for DR drills without impacting
+    # production. No peering, no DNS, no routes.
+    #
+    # Address space must be provided explicitly. Subnets are auto-divided
+    # as /28 blocks within the VNet address space (one per distinct
+    # target_subnet_name referenced by ASR-enabled VMs).
     create_test_network = optional(bool, false)
-    # Offset added to the second octet of each target VNet/subnet CIDR to
-    # produce the test network address space. Must keep the result ≤ 255.
-    # Default 100: production 10.1.x.x → test 10.101.x.x
-    test_network_second_octet_offset = optional(number, 100)
+    # VNet address space for the test failover network. Must be large enough
+    # to fit one /28 per target subnet. Example: ["10.101.6.0/24"]
+    test_network_address_space = optional(list(string), [])
+    # Subnet prefix length for auto-divided test subnets. Default /28 (16 IPs)
+    # is sufficient for DR drill VMs. Increase if more IPs needed per subnet.
+    test_network_subnet_newbits = optional(number, 4)
   })
   default = null
 }
