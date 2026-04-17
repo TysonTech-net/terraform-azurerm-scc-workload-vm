@@ -573,92 +573,54 @@ locals {
   # Whether to create the test failover network
   create_test_network = local.enable_bcdr && try(var.asr_config.create_test_network, false)
 
-  # Second octet offset for test network address space
-  test_octet_offset = try(var.asr_config.test_network_second_octet_offset, 100)
-}
+  # Target RG for the test VNet (same as ASR target RG or vault RG)
+  _test_vnet_resource_group = try(coalesce(
+    try(var.asr_config.target_resource_group_name, null),
+    try(var.asr_config.vault_resource_group_name, null)
+  ), null)
 
-# Read the target VNet to discover its address space and subnets
-data "azurerm_virtual_network" "asr_target" {
-  count = local.create_test_network ? 1 : 0
+  # Collect distinct target_subnet_name values from ASR-enabled VMs.
+  # These are plan-time-known strings from the var.vms config, safe for for_each.
+  _asr_target_subnet_names = local.create_test_network ? toset(distinct(compact([
+    for vm_key, vm in local.asr_enabled_vms : coalesce(
+      try(vm.asr.target_subnet_name, null),
+      try(var.asr_config.target_subnet_name, null)
+    )
+  ]))) : toset([])
 
-  name = coalesce(
-    try(var.asr_config.target_network_name, null),
-    # Extract VNet name from target_network_id if provided
-    try(regex(".*/virtualNetworks/([^/]+)$", var.asr_config.target_network_id)[0], null)
-  )
-  resource_group_name = coalesce(
-    try(var.asr_config.target_network_resource_group, null),
-    # Extract RG name from target_network_id if provided
-    try(regex(".*/resourceGroups/([^/]+)/", var.asr_config.target_network_id)[0], null)
-  )
-}
+  # Sort subnet names for deterministic cidrsubnet index assignment
+  _asr_target_subnet_names_sorted = sort(tolist(local._asr_target_subnet_names))
 
-locals {
-  # Offset a CIDR's second octet: "10.1.6.0/24" → "10.101.6.0/24"
-  # Split into octets, add offset to second, reassemble
-  _target_vnet_address_space = local.create_test_network ? data.azurerm_virtual_network.asr_target[0].address_space : []
-
-  _test_vnet_address_space = [
-    for cidr in local._target_vnet_address_space : join(".", [
-      split(".", split("/", cidr)[0])[0],
-      tostring(tonumber(split(".", split("/", cidr)[0])[1]) + local.test_octet_offset),
-      split(".", split("/", cidr)[0])[2],
-      "${split(".", split("/", cidr)[0])[3]}/${split("/", cidr)[1]}"
-    ])
-  ]
-
-  # Read target subnets and compute test equivalents
-  _target_subnets = local.create_test_network ? {
-    for subnet in data.azurerm_virtual_network.asr_target[0].subnets : subnet => subnet
-  } : {}
-}
-
-# Look up each target subnet to get its address prefix
-data "azurerm_subnet" "asr_target" {
-  for_each = local._target_subnets
-
-  name                 = each.key
-  virtual_network_name = data.azurerm_virtual_network.asr_target[0].name
-  resource_group_name  = data.azurerm_virtual_network.asr_target[0].resource_group_name
-}
-
-locals {
-  # Compute test subnet prefixes by offsetting the second octet
+  # Auto-divide the test VNet address space into /28 subnets (one per target subnet)
+  # Uses cidrsubnet() with a sequential index based on sorted subnet names.
+  # Example with address_space ["10.101.6.0/24"] and newbits=4:
+  #   subnet 0: 10.101.6.0/28
+  #   subnet 1: 10.101.6.16/28
+  _test_subnet_newbits = try(var.asr_config.test_network_subnet_newbits, 4)
   _test_subnets = {
-    for name, subnet in data.azurerm_subnet.asr_target : name => [
-      for prefix in subnet.address_prefixes : join(".", [
-        split(".", split("/", prefix)[0])[0],
-        tostring(tonumber(split(".", split("/", prefix)[0])[1]) + local.test_octet_offset),
-        split(".", split("/", prefix)[0])[2],
-        "${split(".", split("/", prefix)[0])[3]}/${split("/", prefix)[1]}"
-      ])
+    for idx, name in local._asr_target_subnet_names_sorted : name => [
+      cidrsubnet(try(var.asr_config.test_network_address_space[0], "10.100.0.0/24"), local._test_subnet_newbits, idx)
     ]
   }
-
-  # Target RG for the test VNet (same as vault RG, or the ASR target RG)
-  _test_vnet_resource_group = coalesce(
-    try(var.asr_config.target_resource_group_name, null),
-    try(local.rg_name_by_key[var.asr_config.target_resource_group_key], null),
-    try(var.asr_config.vault_resource_group_name, null)
-  )
 }
 
-# Test failover VNet — isolated, no peering
+# Test failover VNet - isolated, no peering, no DNS, no routes
 resource "azurerm_virtual_network" "asr_test" {
   count = local.create_test_network ? 1 : 0
 
   name                = "vnet-${var.workload}-${var.environment}-test-${local.region_meta.short_name}-001"
   location            = var.asr_config.target_location
   resource_group_name = local._test_vnet_resource_group
-  address_space       = local._test_vnet_address_space
+  address_space       = var.asr_config.test_network_address_space
   tags                = merge(local.module_tags, { purpose = "asr-test-failover" })
 }
 
-# Mirror each target subnet with the offset address prefix
+# One subnet per target_subnet_name, with matching names for ASR resolution.
+# CIDRs don't need to match production since the test VNet is isolated.
 resource "azurerm_subnet" "asr_test" {
   for_each = local.create_test_network ? local._test_subnets : {}
 
-  name                 = each.key # Same name as target — ASR resolves by name
+  name                 = each.key
   virtual_network_name = azurerm_virtual_network.asr_test[0].name
   resource_group_name  = local._test_vnet_resource_group
   address_prefixes     = each.value
