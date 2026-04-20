@@ -604,14 +604,32 @@ locals {
   }
 }
 
+locals {
+  # Target region short name for test VNet naming (e.g. "ukw" for ukwest)
+  _target_region_short = try(
+    local._static_metadata[lower(replace(var.asr_config.target_location, " ", ""))].short_name,
+    substr(lower(replace(var.asr_config.target_location, " ", "")), 0, 3)
+  )
+}
+
 # Test failover VNet - isolated, no peering, no DNS, no routes
 resource "azurerm_virtual_network" "asr_test" {
   count = local.create_test_network ? 1 : 0
 
-  name                = "vnet-${var.workload}-${var.environment}-test-${local.region_meta.short_name}-001"
+  name                = "vnet-${var.workload}-${var.environment}-test-${local._target_region_short}-001"
   location            = var.asr_config.target_location
   resource_group_name = local._test_vnet_resource_group
   address_space       = var.asr_config.test_network_address_space
+  tags                = merge(local.module_tags, { purpose = "asr-test-failover" })
+}
+
+# Blank NSG for test subnets - required by Azure Policy (subnets must have an NSG)
+resource "azurerm_network_security_group" "asr_test" {
+  count = local.create_test_network ? 1 : 0
+
+  name                = "nsg-${var.workload}-${var.environment}-test-${local._target_region_short}-001"
+  location            = var.asr_config.target_location
+  resource_group_name = local._test_vnet_resource_group
   tags                = merge(local.module_tags, { purpose = "asr-test-failover" })
 }
 
@@ -624,6 +642,14 @@ resource "azurerm_subnet" "asr_test" {
   virtual_network_name = azurerm_virtual_network.asr_test[0].name
   resource_group_name  = local._test_vnet_resource_group
   address_prefixes     = each.value
+}
+
+# Associate the NSG with each test subnet
+resource "azurerm_subnet_network_security_group_association" "asr_test" {
+  for_each = local.create_test_network ? local._test_subnets : {}
+
+  subnet_id                 = azurerm_subnet.asr_test[each.key].id
+  network_security_group_id = azurerm_network_security_group.asr_test[0].id
 }
 
 module "bcdr_replication" {
