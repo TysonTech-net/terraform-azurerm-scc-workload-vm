@@ -606,10 +606,11 @@ locals {
 
 locals {
   # Target region short name for test VNet naming (e.g. "ukw" for ukwest)
-  _target_region_short = try(
+  # Guarded: only evaluated when asr_config is provided
+  _target_region_short = var.asr_config != null ? try(
     local._static_metadata[lower(replace(var.asr_config.target_location, " ", ""))].short_name,
     substr(lower(replace(var.asr_config.target_location, " ", "")), 0, 3)
-  )
+  ) : ""
 }
 
 # Test failover VNet - isolated, no peering, no DNS, no routes
@@ -656,7 +657,10 @@ module "bcdr_replication" {
   count  = local.enable_bcdr ? 1 : 0
   source = "git::https://github.com/TysonTech-net/terraform-azurerm-scc-bcdr-vm-replication.git?ref=v1.1.0"
 
-  depends_on = [module.avm_res_compute_virtualmachine]
+  depends_on = [
+    module.avm_res_compute_virtualmachine,
+    azurerm_subnet_network_security_group_association.asr_test,
+  ]
 
   # Source and Target Locations
   source_location = var.location
