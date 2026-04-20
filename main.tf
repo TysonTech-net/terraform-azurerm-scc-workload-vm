@@ -538,9 +538,16 @@ locals {
         )
         # Test failover NIC config — uses the same subnet name in the test VNet.
         # ASR resolves by name, so the test VNet must have matching subnet names.
+        # failover_test_static_ip defaults to the same as target_static_ip if not
+        # explicitly set (test VNet is isolated, so IP overlap with production
+        # is not an issue).
         failover_test_subnet_name = local.create_test_network ? coalesce(
           try(vm.asr.target_subnet_name, null),
           try(var.asr_config.target_subnet_name, null)
+        ) : null
+        failover_test_static_ip = local.create_test_network ? coalesce(
+          try(vm.asr.failover_test_static_ip, null),
+          try(vm.asr.target_static_ip, null)
         ) : null
       }]
 
@@ -636,6 +643,8 @@ resource "azurerm_network_security_group" "asr_test" {
 
 # One subnet per target_subnet_name, with matching names for ASR resolution.
 # CIDRs don't need to match production since the test VNet is isolated.
+# NSG association is separate (requires the subnet NSG Deny policy to be
+# set to Audit in platform_shared).
 resource "azurerm_subnet" "asr_test" {
   for_each = local.create_test_network ? local._test_subnets : {}
 
@@ -645,7 +654,6 @@ resource "azurerm_subnet" "asr_test" {
   address_prefixes     = each.value
 }
 
-# Associate the NSG with each test subnet
 resource "azurerm_subnet_network_security_group_association" "asr_test" {
   for_each = local.create_test_network ? local._test_subnets : {}
 
