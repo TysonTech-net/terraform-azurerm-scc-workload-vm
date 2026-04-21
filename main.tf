@@ -538,17 +538,22 @@ locals {
         )
         # Test failover NIC config — uses the same subnet name in the test VNet.
         # ASR resolves by name, so the test VNet must have matching subnet names.
-        # failover_test_static_ip defaults to the same as target_static_ip if not
-        # explicitly set (test VNet is isolated, so IP overlap with production
-        # is not an issue).
+        #
+        # failover_test_static_ip must be within the TEST VNet's subnet range,
+        # which typically differs from production (e.g. test 10.101.6.16/28 vs
+        # prod 10.1.6.0/24). Defaulting to target_static_ip would only work if
+        # the test VNet mirrored the production address space, which is not
+        # the common case. ASR rejects out-of-range IPs with error 28051
+        # ("Replica IP address '<ip>' couldn't be updated...").
+        #
+        # Default to null, which lets ASR auto-allocate from the test subnet.
+        # Callers who need a deterministic test IP set vm.asr.failover_test_static_ip
+        # explicitly to an address inside the test subnet.
         failover_test_subnet_name = local.create_test_network ? coalesce(
           try(vm.asr.target_subnet_name, null),
           try(var.asr_config.target_subnet_name, null)
         ) : null
-        failover_test_static_ip = local.create_test_network ? coalesce(
-          try(vm.asr.failover_test_static_ip, null),
-          try(vm.asr.target_static_ip, null)
-        ) : null
+        failover_test_static_ip = local.create_test_network ? try(vm.asr.failover_test_static_ip, null) : null
       }]
 
       # Test failover network — isolated VNet created by this module
