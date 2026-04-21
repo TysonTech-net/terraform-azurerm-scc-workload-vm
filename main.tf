@@ -663,7 +663,7 @@ resource "azurerm_subnet_network_security_group_association" "asr_test" {
 
 module "bcdr_replication" {
   count  = local.enable_bcdr ? 1 : 0
-  source = "git::https://github.com/TysonTech-net/terraform-azurerm-scc-bcdr-vm-replication.git?ref=v1.1.1"
+  source = "git::https://github.com/TysonTech-net/terraform-azurerm-scc-bcdr-vm-replication.git?ref=v1.1.2"
 
   depends_on = [
     module.avm_res_compute_virtualmachine,
