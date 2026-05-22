@@ -2,6 +2,17 @@
 
 All notable changes to this module are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.2] - 2026-05-22
+
+### Fixed
+
+- **`effective_avset_id_per_vm` `coalesce` failure** for zoned-region VMs that have no per-VM `availability_set_resource_id`. v1.4.1 fixed the same class of bug in `_auto_avset_resource_group_name` but missed this second `coalesce(try(...), local._auto_avset_resource_id)` — when both branches are null (zoned region, no per-VM override), coalesce fails.
+- **Fix**: replace `coalesce` with a conditional expression — `try(vm.availability_set_resource_id, null) != null ? vm.availability_set_resource_id : local._auto_avset_resource_id`. Null is a valid resolved value (zoned-region VMs use `zone` not AvSet) so we must permit it.
+
+### Compatibility
+
+- Bug-fix release. No new variables, no API changes. v1.4.0 and v1.4.1 consumers MUST bump to v1.4.2 — both earlier versions error at plan in any zoned region.
+
 ## [1.4.1] - 2026-05-22
 
 ### Fixed

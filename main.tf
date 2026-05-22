@@ -218,12 +218,15 @@ resource "azurerm_availability_set" "auto" {
 }
 
 locals {
-  # Per-VM effective AvSet ID. Per-VM override wins; else auto-created AvSet (if any); else null.
+  # Per-VM effective AvSet ID. Per-VM override wins; else auto-created AvSet
+  # (if any); else null. coalesce() rejects null so use a conditional expression
+  # — null is a valid resolved value for zoned-region VMs that use `zone` instead.
   _auto_avset_resource_id = local._auto_avset_enabled ? azurerm_availability_set.auto[0].id : null
   effective_avset_id_per_vm = {
-    for vm_key, vm in var.vms : vm_key => coalesce(
-      try(vm.availability_set_resource_id, null),
-      local._auto_avset_resource_id
+    for vm_key, vm in var.vms : vm_key => (
+      try(vm.availability_set_resource_id, null) != null
+      ? vm.availability_set_resource_id
+      : local._auto_avset_resource_id
     )
   }
 }
