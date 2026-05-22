@@ -179,36 +179,53 @@ locals {
 # Auto Availability Set for zoneless regions
 ###############################################################################
 # When the stack's location has no Availability Zones available (e.g. UK West)
-# AND var.auto_create_availability_set = true (default), create one AvSet that
-# every VM in this stack joins. Per-VM override via vm.availability_set_resource_id
-# still wins. The AvSet lands in the first VM RG (or the explicit var.location
-# RG if no VMs have a vm_resource_group_key). Naming follows CAF style.
+# AND var.auto_create_availability_set = true (default), the module creates ONE
+# AvSet PER ResourceGroup containing enabled VMs. Azure forbids cross-RG AvSet
+# membership — a VM in RG-A cannot join an AvSet in RG-B — so a single shared
+# AvSet only works when all VMs share a single RG. Per-RG AvSets handle the
+# multi-RG case (e.g. BBSWE security with separate tenable + syslog RGs).
+#
+# Per-VM override via vm.availability_set_resource_id still wins.
 locals {
-  _region_zoneless    = length(try(local.region_meta.zones, [])) == 0
-  _auto_avset_enabled = var.auto_create_availability_set && local._region_zoneless && length(var.vms) > 0
-  _auto_avset_name    = coalesce(var.auto_availability_set_config.name, "avset-${lower(var.workload)}-${lower(var.environment)}-${try(local.region_meta.short_name, lower(var.location))}-001")
-  # RG name resolution falls back across three sources, returning null only if
-  # the AvSet won't actually be created (or no VM has any RG reference at all).
-  # Use try() not coalesce() so null fallback is permitted on the final branch.
-  _auto_avset_resource_group_name = (
-    local._auto_avset_enabled
-    ? try(
-      # Priority 1: First RG name from module-managed vm_resource_groups (sorted by key for determinism)
-      [for k in sort(local.vm_resource_group_keys) : local.rg_name_by_key[k]][0],
-      # Priority 2: First explicit resource_group_name from any VM (sorted by VM key for determinism)
-      [for vm_key in sort(keys(var.vms)) : var.vms[vm_key].resource_group_name if try(var.vms[vm_key].resource_group_name, null) != null][0],
-      # Final fallback: null (AvSet won't deploy if RG can't be resolved — caller must supply at least one VM with a known RG)
-      null
+  _region_zoneless     = length(try(local.region_meta.zones, [])) == 0
+  _auto_avset_enabled  = var.auto_create_availability_set && local._region_zoneless && length(var.vms) > 0
+  _auto_avset_basename = coalesce(var.auto_availability_set_config.name, "avset-${lower(var.workload)}-${lower(var.environment)}-${try(local.region_meta.short_name, lower(var.location))}")
+
+  # Per-VM resolved RG name. Mirrors AVM compute VM module's resource_group_name
+  # resolution logic (line 194-197): RG key → rg_name_by_key lookup wins, else
+  # explicit resource_group_name. Returns null if neither is set.
+  _vm_rg_name_per_vm = {
+    for vm_key, vm in var.vms : vm_key => coalesce(
+      try(local.rg_name_by_key[vm.resource_group_key], null),
+      try(vm.resource_group_name, null)
     )
-    : null
-  )
+    if try(vm.resource_group_key, null) != null || try(vm.resource_group_name, null) != null
+  }
+
+  # Distinct RG names containing enabled VMs (excluding VMs with an explicit
+  # per-VM AvSet override — they don't need module-created AvSets).
+  _auto_avset_rg_names = local._auto_avset_enabled ? toset([
+    for vm_key, rg_name in local._vm_rg_name_per_vm : rg_name
+    if try(var.vms[vm_key].availability_set_resource_id, null) == null
+  ]) : []
+
+  # Suffix the AvSet name with the RG short-suffix so multi-RG deployments get
+  # unique names. Single-RG deployments keep the clean -001 form.
+  _auto_avset_names = {
+    for rg_name in local._auto_avset_rg_names :
+    rg_name => (
+      length(local._auto_avset_rg_names) == 1
+      ? "${local._auto_avset_basename}-001"
+      : "${local._auto_avset_basename}-${substr(md5(rg_name), 0, 4)}-001"
+    )
+  }
 }
 
 resource "azurerm_availability_set" "auto" {
-  count = local._auto_avset_enabled ? 1 : 0
+  for_each = local._auto_avset_names
 
-  name                         = local._auto_avset_name
-  resource_group_name          = local._auto_avset_resource_group_name
+  name                         = each.value
+  resource_group_name          = each.key
   location                     = var.location
   platform_fault_domain_count  = var.auto_availability_set_config.platform_fault_domain_count
   platform_update_domain_count = var.auto_availability_set_config.platform_update_domain_count
@@ -218,15 +235,14 @@ resource "azurerm_availability_set" "auto" {
 }
 
 locals {
-  # Per-VM effective AvSet ID. Per-VM override wins; else auto-created AvSet
-  # (if any); else null. coalesce() rejects null so use a conditional expression
-  # — null is a valid resolved value for zoned-region VMs that use `zone` instead.
-  _auto_avset_resource_id = local._auto_avset_enabled ? azurerm_availability_set.auto[0].id : null
+  # Per-VM effective AvSet ID. Per-VM override wins; else the auto-created
+  # AvSet in the VM's RG; else null. null is valid for zoned-region VMs that
+  # use `zone` instead.
   effective_avset_id_per_vm = {
     for vm_key, vm in var.vms : vm_key => (
       try(vm.availability_set_resource_id, null) != null
       ? vm.availability_set_resource_id
-      : local._auto_avset_resource_id
+      : try(azurerm_availability_set.auto[local._vm_rg_name_per_vm[vm_key]].id, null)
     )
   }
 }

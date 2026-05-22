@@ -2,6 +2,17 @@
 
 All notable changes to this module are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.3] - 2026-05-22
+
+### Fixed
+
+- **Auto-AvSet broken for multi-RG VM stacks.** v1.4.0–v1.4.2 created exactly ONE `azurerm_availability_set.auto[0]` per zoneless region, placed in the first sorted RG from `var.vm_resource_groups`. Azure forbids cross-RG AvSet membership (a VM in RG-A cannot join an AvSet in RG-B), so VMs in any other RG failed at apply time with `BadRequest: Entity resourceGroupName in resource reference id ... is invalid`. Hit BBSWE security workload UKW where `sec_tenable_02` (tenable RG) couldn't join the AvSet placed in syslog RG.
+- **Fix**: create one AvSet PER ResourceGroup containing enabled VMs. Multi-RG names are suffixed with an md5-hash of the RG name (`avset-<workload>-<env>-<region>-<hash>-001`) for uniqueness; single-RG stacks keep the clean `-001` form unchanged. Each VM looks up its RG's AvSet via the new `_vm_rg_name_per_vm` local. Per-VM `availability_set_resource_id` override still wins.
+
+### Compatibility
+
+- Bug-fix release. Single-RG stacks see no naming change. Multi-RG stacks (any zoneless region with VMs across more than one RG) get correct AvSet placement on next apply. v1.4.0–v1.4.2 consumers MUST bump to v1.4.3 if their stack has multi-RG VMs in a zoneless region.
+
 ## [1.4.2] - 2026-05-22
 
 ### Fixed
