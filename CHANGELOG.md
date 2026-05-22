@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to this module are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [1.4.0] - 2026-05-22
+
+### Added
+
+- **Auto-create Availability Set for zoneless regions.** When the stack's `var.location` has no Availability Zones (detected via `region_meta.zones` being empty — e.g. `ukwest`, `germanynorth`) AND the new `var.auto_create_availability_set = true` (default), the module creates one `azurerm_availability_set` per stack and joins every VM to it. Per-VM override via `vm.availability_set_resource_id` still wins.
+- For zoned regions (e.g. `uksouth`), the module does NOT create an AvSet; VMs use their per-VM `zone` field as today (unchanged behaviour).
+- Forces `zone = null` on every VM when an effective AvSet exists for that VM. AVM compute VM module rejects deployments where both `zone` and `availability_set_resource_id` are set.
+
+### Added (variables)
+
+- `auto_create_availability_set` — `bool`, default `true`. Set `false` to suppress auto-creation even for zoneless regions.
+- `auto_availability_set_config` — `object({ name, platform_fault_domain_count, platform_update_domain_count, tags })`. Name defaults to `avset-<workload>-<environment>-<region_short>-001` (CAF). Fault domains default to 2, update domains to 5 (Azure max for non-zonal).
+
+### Compatibility
+
+- Non-breaking. Existing tfvars in zoned regions (e.g. UKS) behave identically — zone-based placement continues. Stacks in zoneless regions (e.g. UKW) get auto-AvSet placement on next apply; if the consumer has been managing AvSets out-of-band via per-VM `availability_set_resource_id`, those overrides continue to win.
+
+## [1.3.3] and earlier
+
+(History prior to CHANGELOG creation. Tags v1.0.0 through v1.3.3 exist on the repo.)

@@ -175,6 +175,64 @@ locals {
   rg_name_by_key = { for k, m in module.vm_resource_groups : k => m.resource.name }
 }
 
+###############################################################################
+# Auto Availability Set for zoneless regions
+###############################################################################
+# When the stack's location has no Availability Zones available (e.g. UK West)
+# AND var.auto_create_availability_set = true (default), create one AvSet that
+# every VM in this stack joins. Per-VM override via vm.availability_set_resource_id
+# still wins. The AvSet lands in the first VM RG (or the explicit var.location
+# RG if no VMs have a vm_resource_group_key). Naming follows CAF style.
+locals {
+  _region_zoneless    = length(try(local.region_meta.zones, [])) == 0
+  _auto_avset_enabled = var.auto_create_availability_set && local._region_zoneless && length(var.vms) > 0
+  _auto_avset_name    = coalesce(var.auto_availability_set_config.name, "avset-${lower(var.workload)}-${lower(var.environment)}-${try(local.region_meta.short_name, lower(var.location))}-001")
+  _auto_avset_resource_group_name = coalesce(
+    # First, try the RG of the first VM that specifies one (sorted for determinism)
+    try(
+      local.rg_name_by_key[
+        sort([
+          for vm_key, vm in var.vms : try(vm.resource_group_key, "")
+          if try(vm.resource_group_key, "") != "" && contains(local.vm_resource_group_keys, try(vm.resource_group_key, ""))
+        ])[0]
+      ],
+      null
+    ),
+    # Then, try the resource_group_name from the first VM that specifies one
+    try(
+      sort([
+        for vm_key, vm in var.vms : try(vm.resource_group_name, "")
+        if try(vm.resource_group_name, "") != ""
+      ])[0],
+      null
+    )
+  )
+}
+
+resource "azurerm_availability_set" "auto" {
+  count = local._auto_avset_enabled ? 1 : 0
+
+  name                         = local._auto_avset_name
+  resource_group_name          = local._auto_avset_resource_group_name
+  location                     = var.location
+  platform_fault_domain_count  = var.auto_availability_set_config.platform_fault_domain_count
+  platform_update_domain_count = var.auto_availability_set_config.platform_update_domain_count
+  managed                      = true
+
+  tags = merge(local.module_tags, var.auto_availability_set_config.tags)
+}
+
+locals {
+  # Per-VM effective AvSet ID. Per-VM override wins; else auto-created AvSet (if any); else null.
+  _auto_avset_resource_id = local._auto_avset_enabled ? azurerm_availability_set.auto[0].id : null
+  effective_avset_id_per_vm = {
+    for vm_key, vm in var.vms : vm_key => coalesce(
+      try(vm.availability_set_resource_id, null),
+      local._auto_avset_resource_id
+    )
+  }
+}
+
 # Optional DR resource groups for ASR targets
 module "avm_res_compute_virtualmachine" {
   source  = "Azure/avm-res-compute-virtualmachine/azurerm"
@@ -195,8 +253,11 @@ module "avm_res_compute_virtualmachine" {
     try(local.rg_name_by_key[try(each.value.resource_group_key, "__none__")], null),
     try(each.value.resource_group_name, null)
   )
-  # zone is now required - set to null for no zone preference
-  zone = try(each.value.zone, null)
+  # zone is now required - set to null for no zone preference.
+  # AVM enforces mutual exclusion between zone and availability_set_resource_id;
+  # when an effective AvSet exists for this VM (auto-created or per-VM override),
+  # force zone = null to avoid the conflict.
+  zone = try(local.effective_avset_id_per_vm[each.key], null) != null ? null : try(each.value.zone, null)
 
   # Auto-inject NIC diagnostics when LAW is provided and NIC has none defined
   # Updated for v0.20.0: subnet_id -> private_ip_subnet_resource_id
@@ -285,7 +346,7 @@ module "avm_res_compute_virtualmachine" {
     null
   )
   allow_extension_operations   = try(each.value.allow_extension_operations, null)
-  availability_set_resource_id = try(each.value.availability_set_resource_id, null)
+  availability_set_resource_id = try(local.effective_avset_id_per_vm[each.key], null)
   azure_backup_configurations = (var.manage_backup_protected_items ? {} : coalesce(
     try(each.value.azure_backup_configurations, null),
     (var.backup_defaults != null ? {
