@@ -214,3 +214,44 @@ variable "manage_backup_protected_items" {
   type        = bool
   default     = false
 }
+
+variable "auto_create_availability_set" {
+  description = <<DESCRIPTION
+When `true` (default) AND the region has no Availability Zones available (detected
+via region_meta.zones being empty — e.g. UK West, Germany North), the module creates
+one Availability Set per stack and joins every VM in `var.vms` to it. Per-VM override
+via `availability_set_resource_id` in the VM object wins over the auto-created AvSet.
+
+When the region HAS zones (e.g. UK South), no AvSet is created and VMs use their
+per-VM `zone` field as today.
+
+Set `false` to suppress auto-creation even for zoneless regions (caller is then
+responsible for supplying `availability_set_resource_id` per VM if they want AvSet
+membership, otherwise VMs deploy without any HA grouping).
+
+The AVM compute VM module enforces mutual exclusion between `zone` and
+`availability_set_resource_id`. When this module auto-creates the AvSet, it forces
+`zone = null` on every VM in the stack to avoid the conflict.
+DESCRIPTION
+  type        = bool
+  default     = true
+}
+
+variable "auto_availability_set_config" {
+  description = <<DESCRIPTION
+Configuration for the auto-created Availability Set (used when `auto_create_availability_set = true`
+AND the region is zoneless).
+
+- `name`: AvSet name. If null, auto-generated as `avset-<workload>-<environment>-<region_short>-001` (CAF style).
+- `platform_fault_domain_count`: Default 2 (UK regions don't support more).
+- `platform_update_domain_count`: Default 5 (Azure max for non-zonal).
+- `tags`: Merged with the stack's module_tags.
+DESCRIPTION
+  type = object({
+    name                         = optional(string)
+    platform_fault_domain_count  = optional(number, 2)
+    platform_update_domain_count = optional(number, 5)
+    tags                         = optional(map(string), {})
+  })
+  default = {}
+}
