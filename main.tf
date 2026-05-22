@@ -187,25 +187,20 @@ locals {
   _region_zoneless    = length(try(local.region_meta.zones, [])) == 0
   _auto_avset_enabled = var.auto_create_availability_set && local._region_zoneless && length(var.vms) > 0
   _auto_avset_name    = coalesce(var.auto_availability_set_config.name, "avset-${lower(var.workload)}-${lower(var.environment)}-${try(local.region_meta.short_name, lower(var.location))}-001")
-  _auto_avset_resource_group_name = coalesce(
-    # First, try the RG of the first VM that specifies one (sorted for determinism)
-    try(
-      local.rg_name_by_key[
-        sort([
-          for vm_key, vm in var.vms : try(vm.resource_group_key, "")
-          if try(vm.resource_group_key, "") != "" && contains(local.vm_resource_group_keys, try(vm.resource_group_key, ""))
-        ])[0]
-      ],
-      null
-    ),
-    # Then, try the resource_group_name from the first VM that specifies one
-    try(
-      sort([
-        for vm_key, vm in var.vms : try(vm.resource_group_name, "")
-        if try(vm.resource_group_name, "") != ""
-      ])[0],
+  # RG name resolution falls back across three sources, returning null only if
+  # the AvSet won't actually be created (or no VM has any RG reference at all).
+  # Use try() not coalesce() so null fallback is permitted on the final branch.
+  _auto_avset_resource_group_name = (
+    local._auto_avset_enabled
+    ? try(
+      # Priority 1: First RG name from module-managed vm_resource_groups (sorted by key for determinism)
+      [for k in sort(local.vm_resource_group_keys) : local.rg_name_by_key[k]][0],
+      # Priority 2: First explicit resource_group_name from any VM (sorted by VM key for determinism)
+      [for vm_key in sort(keys(var.vms)) : var.vms[vm_key].resource_group_name if try(var.vms[vm_key].resource_group_name, null) != null][0],
+      # Final fallback: null (AvSet won't deploy if RG can't be resolved — caller must supply at least one VM with a known RG)
       null
     )
+    : null
   )
 }
 

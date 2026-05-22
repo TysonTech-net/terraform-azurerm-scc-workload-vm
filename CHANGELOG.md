@@ -2,6 +2,17 @@
 
 All notable changes to this module are documented in this file. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.1] - 2026-05-22
+
+### Fixed
+
+- **`_auto_avset_resource_group_name` `coalesce` failure** when one branch resolved to null. v1.4.0 wrapped both fallback expressions in `try(...)` and combined with `coalesce` — but `coalesce` rejects null arguments, so if both `try()` calls returned null the whole expression errored: `Call to function "coalesce" failed: no non-null, non-empty-string arguments.` Hit in any zoned-region call where `_auto_avset_enabled = false` but the local still evaluates.
+- **Fix**: gate the entire RG-name expression on `_auto_avset_enabled`, returning null when AvSet won't deploy. Inside the enabled branch, use `try()` (which permits null fallback) instead of `coalesce`. Simplified the two fallback expressions for readability: priority 1 reads from `local.rg_name_by_key`; priority 2 reads explicit `resource_group_name` from any VM; final fallback is null (relies on validator: if AvSet must deploy, at least one VM needs a usable RG reference).
+
+### Compatibility
+
+- Bug-fix release. No new variables, no API changes. Bump pin `v1.4.0` → `v1.4.1`.
+
 ## [1.4.0] - 2026-05-22
 
 ### Added
